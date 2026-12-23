@@ -1,6 +1,42 @@
 # AGV 托盘识别、测距与位姿估测（智能叉车场景）
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![ROS 2](https://img.shields.io/badge/ROS%202-Jazzy-blue)](https://docs.ros.org/en/jazzy/)
+[![Python](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org/)
+[![Ultralytics](https://img.shields.io/badge/ultralytics-8.4.69-blue)](https://docs.ultralytics.com/)
+
 基于 12 关键点 YOLO26n-Pose 的托盘检测，结合相机内参、托盘正面平面模型 PnP 与地面直线法融合，输出托盘相对相机的距离与偏转角；核心创新是**模型递归进化的标注流水线**（少量手工标注冷启动 → 小模型预标注 → 人工修正 → 扩量重训 → 再预标注）。
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    CAM[USB 相机 640×480] -->|camera_pallet_node| YOLO[YOLO26n-Pose<br/>12 关键点检测]
+    YOLO -->|/pallet/detections| PNP[PnP 测距<br/>IPPE + LM]
+    YOLO -->|kp3/7/6/11/10/2| GROUND[地面落点拟合直线]
+    FLOOR[地砖标定<br/>floor_calib.json] --> GROUND
+    PNP --> FUSE[0.7:0.3 融合<br/>5 帧中值]
+    GROUND --> FUSE
+    FUSE --> OUT[/camera/image_range<br/>距离 + 偏转角/]
+    CAM -->|cv2.remap| RECT[/camera/image_rect/]
+    RECT --> RVIZ[RViz2 可视化]
+```
+
+## 递归进化流程
+
+```mermaid
+flowchart TD
+    S0[Stage 0: 手工标注 38 张<br/>12 关键点] --> M1[训练小模型 M1<br/>boot1-2]
+    M1 -->|pred2json.py 预标注| P1[19 张预标注 JSON]
+    P1 -->|人工逐张修正| C1[修正后标注]
+    C1 --> S2[复核 60 张 → 扩至 98 张<br/>boot38 / boot100]
+    S2 --> M2[训练 M2<br/>boot2-2 / boot3]
+    M2 -->|再预标注 + 复核 109 张| S3[最终 207 张 / 392 托盘<br/>boot200/ds]
+    S3 --> M3[最终模型 M3<br/>boot200]
+    M3 -.->|下一轮可继续| P1
+```
+
+每一轮只增数据、沿用同一 12 关键点定义，用 `runs/pose/*/results.csv` 记录迭代增益，详见[核心创新](#核心创新模型递归进化)。
 
 ## 指标（测试集，最终权重）
 
@@ -58,6 +94,24 @@ runs/pose/         各轮训练参数、results.csv 与曲线图
 - 偏转角：地面标定 21 cm 地砖得地面相对相机位姿（`config/floor_calib.json`），将 kp3/7/6/11/10/2 投影到地面拟合直线，与 PnP 结果按 0.7:0.3 融合，取最近 5 帧中值；底边离地超过 0.07 m 时退回 PnP。
 - 检测在原始画面进行，关键点用 `undistortPoints` 去畸变后测距；重复框按 IoU 0.6 去重。
 
+## 环境安装
+
+```bash
+# 1) 系统依赖（Ubuntu 24.04 / ROS 2 Jazzy）
+sudo apt install python3-opencv python3-numpy python3-scipy ros-jazzy-cv-bridge \
+    ros-jazzy-sensor-msgs ros-jazzy-std-msgs
+
+# 2) Python 依赖（注意不要用 venv 运行 ROS 节点，避免 cv_bridge 与 numpy 2 的 ABI 冲突）
+pip install ultralytics==8.4.69 torch==2.5.1+cu121
+
+# 3) 第三方激光雷达依赖（可选，仅 lidar_perception 需要）
+git clone https://github.com/robotics-in-robotics/rplidar_ros.git ros2_ws/src/rplidar_ros
+
+# 4) 下载权重到 weights/best.pt（见下方「权重与第三方依赖」）
+```
+
+> 相机标定文件 `config/ost.yaml` 与地砖标定 `config/floor_calib.json` 已随仓库提供；换相机或改变相机高度/俯仰角时需重新标定。
+
 ## 复现命令
 
 ```bash
@@ -96,12 +150,29 @@ cd ros2_ws && colcon build --symlink-install && source install/setup.bash
 - `rplidar_ros` 为第三方 BSD 依赖（含 SDK），不随本仓库分发，需单独拉取到 `ros2_ws/src/rplidar_ros`。
 - 所有 ROS 节点与 launch 的 `ost.yaml`、`floor_calib.json`、`best.pt` 默认路径均已改为基于 `__file__` 的 `config/` / `weights/` 相对定位，不依赖当前工作目录，也不含本机用户名；仍可通过 launch 参数或 `--ros-args -p` 覆盖。
 
-## 推送到 GitHub
+## 常见问题
+
+| 现象 | 原因 | 解决 |
+|---|---|---|
+| `ModuleNotFoundError: camera_driver_py.camera_pallet_node` | 入口点与文件名不一致 | 核对 `setup.py` console_scripts 与模块文件名，重新 `colcon build --symlink-install` 并 `source install/setup.bash` |
+| 预训练/数据集 `FileNotFoundError` | 未先运行数据集划分或用了相对路径 | 先跑 `split_dataset.py`，`data.yaml` 的 `path` 用相对路径或绝对路径 |
+| 同一托盘出现两个重叠框 | YOLO-Pose 端到端输出头无 NMS | 在 `viz_pose.py`、`pred2json.py` 与检测节点中按 IoU 0.6 去重（已实现） |
+| 距离准但偏转角不准 | 正面仅 13 cm 高，重投影误差对 3–5° 不敏感 | 用 20.5 cm 地砖标定地面，落地的 6 点投影拟合直线，与 PnP 按 0.7:0.3 融合 + 5 帧中值（已实现） |
+| `cv2.solvePnP` 断言失败（点数不符） | 传入像素数组非连续内存 | 转成连续 `float64` 数组，并忽略 3 px 内重复点击（已实现） |
+| `cv_bridge` 与 numpy 2 ABI 报错 | 在 venv 内运行 ROS 节点 | 直接在系统 Python 环境运行 ROS 节点，不选 venv |
+
+## 快速开始
 
 ```bash
-git init && git add . && git commit -m "init"
-git remote add origin <你的仓库URL>
-git push -u origin master
+git clone https://github.com/CuipiWu/agv-pallet-perception.git
+cd agv-pallet-perception
+# 从 Releases 下载 best.pt 放到 weights/，然后构建并启动
+cd ros2_ws && colcon build --symlink-install && source install/setup.bash
+ros2 launch camera_driver_py pallet_camera_only.launch.py
 ```
 
-大权重文件建议单独上传 GitHub Releases，不要直接提交进 Git 历史。
+权重文件单独维护在 GitHub Releases，不提交进 Git 历史。
+
+## 许可证
+
+[MIT](LICENSE)
