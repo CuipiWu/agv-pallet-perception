@@ -1,0 +1,7 @@
+path: .
+train: images
+val: images
+kpt_shape: [12, 3]
+flip_idx: [1, 0, 3, 2, 9, 8, 11, 10, 5, 4, 7, 6]
+names:
+  0: pallet

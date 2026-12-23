@@ -1,0 +1,25 @@
+# ROS 2 colcon build outputs
+build/
+install/
+log/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Ultralytics caches & generated previews
+*.cache
+train_batch*.jpg
+val_batch*.jpg
+
+# Model weights (use GitHub Releases or Git LFS)
+*.pt
+*.pth
+*.onnx
+
+# Archives & local secrets
+*.zip
+*.tar.gz
+API_key.txt
+云服务器ip.txt
+.env
