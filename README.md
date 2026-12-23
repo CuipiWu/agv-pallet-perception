@@ -146,7 +146,10 @@ cd ros2_ws && colcon build --symlink-install && source install/setup.bash
 
 ## 权重与第三方依赖
 
-- 训练权重 `.pt`（6.7–22 MB）与官方预训练权重不入库（`.gitignore` 已忽略 `*.pt`），请通过 GitHub Releases 下载后放到 `weights/best.pt`（`camera_pallet_node` 的 `model_path` 默认指向此处），或按 `runs/pose/*/args.yaml` 中的参数重训。
+- 训练权重 `.pt` 与官方预训练权重不入库（`.gitignore` 已忽略 `*.pt`），已发布在 [Releases v1.0](https://github.com/CuipiWu/agv-pallet-perception/releases/tag/v1.0)：
+  - `best.pt`（YOLO26n-Pose 最终模型，6.7 MB）→ 下载后放到 `weights/best.pt`（`camera_pallet_node` 的 `model_path` 默认指向此处）
+  - `yolo26s-best.pt`（YOLO26s-Pose 扩展实验，22 MB）
+  - 也可按 `runs/pose/*/args.yaml` 中的参数自行重训。
 - `rplidar_ros` 为第三方 BSD 依赖（含 SDK），不随本仓库分发，需单独拉取到 `ros2_ws/src/rplidar_ros`。
 - 所有 ROS 节点与 launch 的 `ost.yaml`、`floor_calib.json`、`best.pt` 默认路径均已改为基于 `__file__` 的 `config/` / `weights/` 相对定位，不依赖当前工作目录，也不含本机用户名；仍可通过 launch 参数或 `--ros-args -p` 覆盖。
 
